@@ -27,7 +27,10 @@ def build_comparison_rows(properties):
     if len(properties) >= 2:
         first, second = properties[0], properties[1]
         rows.append(["Price difference (first - second)", f"₹{float(first['price_inr']) - float(second['price_inr']):,.0f}"])
-        first_rate = float(first["price_inr"]) / float(first["carpet_area_sqft"])
-        second_rate = float(second["price_inr"]) / float(second["carpet_area_sqft"])
-        rows.append(["Price/sq ft difference (first - second)", f"₹{first_rate - second_rate:,.0f}"])
+        try:
+            first_rate = float(first["price_inr"]) / float(first["carpet_area_sqft"])
+            second_rate = float(second["price_inr"]) / float(second["carpet_area_sqft"])
+            rows.append(["Price/sq ft difference (first - second)", f"₹{first_rate - second_rate:,.0f}"])
+        except (TypeError, ValueError, ZeroDivisionError):
+            rows.append(["Price/sq ft difference (first - second)", "Not available"])
     return rows
