@@ -10,12 +10,16 @@ No property images are required. Property cards use text and factual attributes.
 """
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+from pathlib import Path
+import pandas as pd
 
-from analysis import calculate_location_analysis, format_currency
+from analysis import calculate_dashboard_metrics, calculate_location_analysis, calculate_market_analytics, format_currency
 from comparison import build_comparison_rows
-from database import DatabaseError, PropertyDatabase
+from data_import import prepare_csv_import, records_from_standardized
+from database import DatabaseError, PropertyDatabase, VALID_STATUSES
 from matching import rank_properties
+from reports import generate_property_report
 
 
 class PropIntelApp(tk.Tk):
@@ -23,16 +27,16 @@ class PropIntelApp(tk.Tk):
     # Visual design system
     # -----------------------------
     BG = "#F5F7F6"
-    SIDEBAR = "#151817"
-    SIDEBAR_HOVER = "#202522"
-    SIDEBAR_ACTIVE = "#1F2D28"
+    SIDEBAR = "#251C10"
+    SIDEBAR_HOVER = "#352815"
+    SIDEBAR_ACTIVE = "#4A3717"
 
     CARD = "#FFFFFF"
     BORDER = "#E3E7E5"
 
-    PRIMARY = "#16B981"
-    PRIMARY_DARK = "#0F8F68"
-    PRIMARY_LIGHT = "#E8F8F2"
+    PRIMARY = "#B8860B"
+    PRIMARY_DARK = "#7A5700"
+    PRIMARY_LIGHT = "#FFF3D1"
 
     TEXT = "#171A19"
     MUTED = "#6B716D"
@@ -52,6 +56,8 @@ class PropIntelApp(tk.Tk):
         self.configure(bg=self.BG)
 
         self.database = PropertyDatabase()
+        self.active_dataset_id = None
+        self.active_dataset_name = "No dataset selected"
         self.current_page = None
         self.nav_buttons = {}
 
@@ -178,10 +184,12 @@ class PropIntelApp(tk.Tk):
 
         # Navigation
         self._add_nav_button("Dashboard", self.show_dashboard, "dashboard")
+        self._add_nav_button("Data Management", self.show_data_management, "data")
         self._add_nav_button("Properties", self.show_search, "properties")
         self._add_nav_button("Analytics", self.show_analysis, "analytics")
         self._add_nav_button("Match Properties", self.show_matching, "matching")
         self._add_nav_button("Compare", self.show_comparison, "comparison")
+        self._add_nav_button("Shortlists", self.show_shortlists, "shortlists")
 
         spacer = tk.Frame(self.sidebar, bg=self.SIDEBAR)
         spacer.pack(fill="both", expand=True)
@@ -449,11 +457,21 @@ class PropIntelApp(tk.Tk):
 
         return holder, tree
 
+    def _current_dataset(self):
+        """Select the default dataset on first use without hiding connection errors."""
+        if self.active_dataset_id is not None:
+            return self.active_dataset_id
+        datasets = self.database.list_datasets()
+        if datasets:
+            self.active_dataset_id = datasets[0]["dataset_id"]
+            self.active_dataset_name = datasets[0]["name"]
+        return self.active_dataset_id
+
     def _filter_options(self, column, city=None):
         try:
             return ["All"] + [
                 str(value)
-                for value in self.database.distinct_values(column, city)
+                for value in self.database.distinct_values(column, city, self._current_dataset())
             ]
         except DatabaseError:
             return ["All"]
@@ -481,6 +499,122 @@ class PropIntelApp(tk.Tk):
         return value
 
     # =========================================================
+    # DATA MANAGEMENT
+    # =========================================================
+
+    def show_data_management(self):
+        self._page_header("Data Management", "Choose a dataset, import a CSV, or export the selected data.", "data")
+        main = tk.Frame(self.content, bg=self.BG)
+        main.pack(fill="both", expand=True, padx=34, pady=(0, 24))
+        card, inner = self._card(main, padding=18)
+        card.pack(fill="both", expand=True)
+        self._section_title(inner, "Available Datasets", "The default workbook and every CSV import remain separate.")
+        columns = ("name", "source", "count", "imported")
+        holder, tree = self._make_tree(inner, columns, ["Dataset", "Source", "Listings", "Imported"], height=12)
+        holder.pack(fill="both", expand=True)
+
+        def refresh():
+            for item in tree.get_children():
+                tree.delete(item)
+            try:
+                for dataset in self.database.list_datasets():
+                    tree.insert("", "end", iid=str(dataset["dataset_id"]), values=(
+                        dataset["name"], dataset["source_type"], dataset["property_count"], dataset["imported_at"],
+                    ))
+            except DatabaseError as exc:
+                messagebox.showerror("Data management", str(exc))
+
+        def select_dataset():
+            selected = tree.selection()
+            if not selected:
+                messagebox.showwarning("Dataset", "Select a dataset first.")
+                return
+            self.active_dataset_id = int(selected[0])
+            self.active_dataset_name = tree.item(selected[0], "values")[0]
+            messagebox.showinfo("Dataset selected", f"Now using: {self.active_dataset_name}")
+
+        def import_default():
+            try:
+                from data_import import import_data
+                accepted, rejected = import_data()
+                self.active_dataset_id = None
+                refresh()
+                messagebox.showinfo("Default dataset", f"Imported {accepted:,} default listings; {rejected:,} were rejected.")
+            except (DatabaseError, OSError, ValueError) as exc:
+                messagebox.showerror("Default dataset", str(exc))
+
+        def import_csv():
+            path = filedialog.askopenfilename(title="Choose a real-estate CSV", filetypes=[("CSV files", "*.csv")])
+            if not path:
+                return
+            try:
+                valid, rejected, report = prepare_csv_import(path)
+            except (OSError, ValueError, pd.errors.ParserError) as exc:
+                messagebox.showerror("CSV import", str(exc))
+                return
+            self._show_csv_preview(path, valid, rejected, report, refresh)
+
+        def export_csv():
+            if self._current_dataset() is None:
+                messagebox.showwarning("Export", "Select or import a dataset first.")
+                return
+            path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV files", "*.csv")], title="Export selected dataset")
+            if not path:
+                return
+            try:
+                pd.DataFrame(self.database.search_properties({}, dataset_id=self.active_dataset_id, include_archived=True)).to_csv(path, index=False)
+                messagebox.showinfo("Export", "CSV exported successfully.")
+            except (DatabaseError, OSError) as exc:
+                messagebox.showerror("Export", str(exc))
+
+        actions = tk.Frame(inner, bg=self.CARD)
+        actions.pack(fill="x", pady=(14, 0))
+        self._button(actions, "Load Default Workbooks", import_default).pack(side="left")
+        self._button(actions, "Import CSV", import_csv, primary=True).pack(side="left", padx=8)
+        self._button(actions, "Use Selected", select_dataset).pack(side="right")
+        self._button(actions, "Export Selected CSV", export_csv).pack(side="right", padx=8)
+        refresh()
+
+    def _show_csv_preview(self, path, valid, rejected, report, on_imported):
+        dialog = tk.Toplevel(self)
+        dialog.title("CSV Import Preview — PropIntel")
+        dialog.geometry("980x650")
+        dialog.configure(bg=self.BG)
+        header = tk.Frame(dialog, bg=self.BG)
+        header.pack(fill="x", padx=24, pady=20)
+        tk.Label(header, text="Review CSV Import", bg=self.BG, fg=self.TEXT, font=(self.FONT, 20, "bold")).pack(anchor="w")
+        mapping = ", ".join(f"{source} → {target}" for target, source in report["mapping"].items())
+        tk.Label(header, text=f"{report['accepted']} accepted · {report['rejected']} rejected\nMapped: {mapping or 'None'}", bg=self.BG, fg=self.MUTED, justify="left", wraplength=880).pack(anchor="w", pady=(5, 0))
+        card, inner = self._card(dialog, padding=14)
+        card.pack(fill="both", expand=True, padx=24, pady=(0, 14))
+        columns = ("locality", "city", "property_type", "bhk", "carpet_area_sqft", "price_inr", "listing_status")
+        holder, tree = self._make_tree(inner, columns, ["Locality", "City", "Type", "BHK", "Area", "Price", "Status"], height=14)
+        holder.pack(fill="both", expand=True)
+        for _, item in valid.head(20).iterrows():
+            tree.insert("", "end", values=tuple(item.get(column) if pd.notna(item.get(column)) else "—" for column in columns))
+        bottom = tk.Frame(dialog, bg=self.BG)
+        bottom.pack(fill="x", padx=24, pady=(0, 20))
+        tk.Label(bottom, text="Dataset name:", bg=self.BG, fg=self.TEXT, font=(self.FONT, 9, "bold")).pack(side="left")
+        name = tk.StringVar(value=Path(path).stem)
+        ttk.Entry(bottom, textvariable=name, width=32).pack(side="left", padx=8)
+
+        def confirm():
+            if valid.empty:
+                messagebox.showerror("CSV import", "There are no valid rows to import.")
+                return
+            try:
+                dataset_id = self.database.create_dataset(name.get(), "imported", Path(path).name, report["accepted"], report["rejected"])
+                self.database.insert_properties(records_from_standardized(valid), dataset_id)
+                self.active_dataset_id, self.active_dataset_name = dataset_id, name.get().strip()
+                dialog.destroy()
+                on_imported()
+                messagebox.showinfo("CSV import", f"Imported {report['accepted']:,} listings into {self.active_dataset_name}.")
+            except (DatabaseError, ValueError) as exc:
+                messagebox.showerror("CSV import", str(exc))
+        self._button(bottom, "Cancel", dialog.destroy).pack(side="right")
+        self._button(bottom, "Import Valid Records", confirm, primary=True).pack(side="right", padx=8)
+
+    # =========================================================
     # DASHBOARD
     # =========================================================
 
@@ -499,29 +633,15 @@ class PropIntelApp(tk.Tk):
         metrics.pack(fill="x", pady=(0, 18))
 
         try:
-            all_properties = self.database.search_properties({})
+            all_properties = self.database.search_properties({}, dataset_id=self._current_dataset())
+            dashboard = calculate_dashboard_metrics(all_properties)
             property_count = len(all_properties)
-
-            cities = {
-                str(item.get("city"))
-                for item in all_properties
-                if item.get("city")
-            }
-
-            prices = [
-                float(item["price_inr"])
-                for item in all_properties
-                if item.get("price_inr") is not None
-            ]
-
-            avg_price = (
-                format_currency(sum(prices) / len(prices))
-                if prices
-                else "—"
-            )
+            cities = {str(item.get("city")) for item in all_properties if item.get("city")}
+            avg_price = format_currency(dashboard["average_price"]) if dashboard else "—"
 
         except DatabaseError:
             all_properties = []
+            dashboard = None
             property_count = "—"
             cities = set()
             avg_price = "—"
@@ -530,6 +650,13 @@ class PropIntelApp(tk.Tk):
             ("Properties", f"{property_count:,}" if isinstance(property_count, int) else property_count),
             ("Cities", f"{len(cities):,}"),
             ("Average Price", avg_price),
+            ("Median Price", format_currency(dashboard["median_price"]) if dashboard else "—"),
+            ("Avg. Price / Sq Ft", format_currency(dashboard["average_price_per_sqft"]) if dashboard else "—"),
+            (
+                "Top Locality",
+                f"{dashboard['most_expensive_locality']}, {dashboard['most_expensive_locality_city']}"
+                if dashboard and dashboard["most_expensive_locality"] else "—",
+            ),
         ]
 
         for index, (label, value) in enumerate(metric_values):
@@ -636,6 +763,36 @@ class PropIntelApp(tk.Tk):
 
         city_box.bind("<<ComboboxSelected>>", update_localities)
 
+        # Dataset composition gives an immediate view of what is available.
+        snapshot = tk.Frame(outer, bg=self.BG)
+        snapshot.pack(fill="x", pady=(0, 18))
+        for index, (title, distribution) in enumerate((
+            ("Property Types", dashboard["property_type_distribution"] if dashboard else {}),
+            ("BHK Mix", dashboard["bhk_distribution"] if dashboard else {}),
+            ("Top Locality by City", dashboard["top_localities_by_city"] if dashboard else {}),
+        )):
+            snapshot.columnconfigure(index, weight=1)
+            card, inner = self._card(snapshot, padding=16)
+            card.grid(row=0, column=index, sticky="nsew", padx=(0, 8) if index == 0 else (8, 0))
+            self._section_title(inner, title, "Distribution in the selected dataset")
+            if not distribution:
+                tk.Label(inner, text="No data available", bg=self.CARD, fg=self.MUTED, font=(self.FONT, 9)).pack(anchor="w")
+                continue
+            if title == "Top Locality by City":
+                for city, details in list(distribution.items())[:5]:
+                    row = tk.Frame(inner, bg=self.CARD)
+                    row.pack(fill="x", pady=4)
+                    tk.Label(row, text=str(city), bg=self.CARD, fg=self.TEXT, font=(self.FONT, 8, "bold"), width=12, anchor="w").pack(side="left")
+                    tk.Label(row, text=f"{details['locality']} · {format_currency(details['average_price'])}", bg=self.CARD, fg=self.MUTED, font=(self.FONT, 8), anchor="w").pack(side="left", fill="x", expand=True)
+                continue
+            maximum = max(distribution.values()) or 1
+            for key, value in list(distribution.items())[:5]:
+                row = tk.Frame(inner, bg=self.CARD); row.pack(fill="x", pady=3)
+                tk.Label(row, text=str(key), bg=self.CARD, fg=self.TEXT, font=(self.FONT, 9), width=17, anchor="w").pack(side="left")
+                track = tk.Frame(row, bg="#E9EEEB", height=8); track.pack(side="left", fill="x", expand=True, padx=6); track.pack_propagate(False)
+                tk.Frame(track, bg=self.PRIMARY, width=max(4, int(150 * value / maximum))).pack(side="left", fill="y")
+                tk.Label(row, text=str(value), bg=self.CARD, fg=self.MUTED, font=(self.FONT, 8), width=5, anchor="e").pack(side="right")
+
         # Recent properties
         recent_card, recent_inner = self._card(outer, padding=20)
         recent_card.pack(fill="both", expand=True)
@@ -652,12 +809,12 @@ class PropIntelApp(tk.Tk):
         )
         cards_canvas.pack(fill="both", expand=True)
 
-        sample = all_properties[:8]
+        sample = dashboard["recent_properties"] if dashboard else []
 
         if not sample:
             tk.Label(
                 cards_inner,
-                text="No property data available. Import the dataset first.",
+                text="No property data available. Import the default dataset or a CSV first.",
                 bg=self.CARD,
                 fg=self.MUTED,
                 font=(self.FONT, 10),
@@ -699,6 +856,7 @@ class PropIntelApp(tk.Tk):
         )
 
         variables = {}
+        sort_var = tk.StringVar(value="price_asc")
 
         fields = [
             ("City", "city", "combo", self._filter_options("city")),
@@ -707,6 +865,7 @@ class PropIntelApp(tk.Tk):
             ("BHK", "bhk", "combo", self._filter_options("bhk")),
             ("Furnishing", "furnishing", "combo", self._filter_options("furnishing")),
             ("Parking", "parking", "combo", self._filter_options("parking")),
+            ("Listing Status", "listing_status", "combo", ["All", *VALID_STATUSES]),
             ("Min Price", "min_price", "entry", None),
             ("Max Price", "max_price", "entry", None),
             ("Min Carpet Area", "min_area", "entry", None),
@@ -778,6 +937,18 @@ class PropIntelApp(tk.Tk):
 
         buttons = tk.Frame(filter_inner, bg=self.CARD)
         buttons.pack(fill="x", pady=(4, 0))
+
+        tk.Label(buttons, text="SORT", bg=self.CARD, fg=self.MUTED, font=(self.FONT, 8, "bold")).pack(side="left", padx=(0, 6))
+        sort_labels = {
+            "Price: Low to High": "price_asc",
+            "Price: High to Low": "price_desc",
+            "Area: Largest First": "area_desc",
+            "Area: Smallest First": "area_asc",
+            "Recently Added": "newest",
+            "Location: A to Z": "location",
+        }
+        sort_var.set("Price: Low to High")
+        self._combo(buttons, sort_var, list(sort_labels), width=22).pack(side="left", padx=(0, 12))
 
         results_label = tk.StringVar(value="Ready to search")
 
@@ -890,7 +1061,11 @@ class PropIntelApp(tk.Tk):
                         "Minimum carpet area cannot exceed maximum area."
                     )
 
-                rows = self.database.search_properties(filters)
+                rows = self.database.search_properties(
+                    filters,
+                    dataset_id=self._current_dataset(),
+                    sort_by=sort_labels[sort_var.get()],
+                )
                 display_results(rows)
 
             except (ValueError, DatabaseError) as exc:
@@ -905,6 +1080,7 @@ class PropIntelApp(tk.Tk):
                     "bhk",
                     "furnishing",
                     "parking",
+                    "listing_status",
                 } else "")
             clear_results()
 
@@ -919,6 +1095,12 @@ class PropIntelApp(tk.Tk):
             buttons,
             "Reset",
             reset,
+        ).pack(side="right", padx=(0, 8))
+
+        self._button(
+            buttons,
+            "Add Listing",
+            lambda: self._show_property_form(),
         ).pack(side="right", padx=(0, 8))
 
         # Connect locality dynamically after widgets exist.
@@ -1084,6 +1266,12 @@ class PropIntelApp(tk.Tk):
         )
         button.pack(side="right")
 
+        self._button(
+            bottom,
+            "Export PDF",
+            lambda current=item: self._export_property_pdf(current),
+        ).pack(side="right", padx=(0, 8))
+
         return card
 
     def _open_selected_card(self, event, stored_rows):
@@ -1102,6 +1290,104 @@ class PropIntelApp(tk.Tk):
     # =========================================================
     # PROPERTY DETAILS
     # =========================================================
+
+    def _show_property_form(self, item=None):
+        editing = item is not None
+        dialog = tk.Toplevel(self)
+        dialog.title("Edit Property" if editing else "Add Property")
+        dialog.geometry("700x620")
+        dialog.configure(bg=self.BG)
+        tk.Label(dialog, text="Edit Listing" if editing else "Add Listing", bg=self.BG, fg=self.TEXT, font=(self.FONT, 20, "bold")).pack(anchor="w", padx=24, pady=(22, 12))
+        card, inner = self._card(dialog, padding=16)
+        card.pack(fill="both", expand=True, padx=24, pady=(0, 14))
+        fields = [("City", "city"), ("Locality", "locality"), ("Property Type", "property_type"), ("BHK", "bhk"),
+                  ("Bathrooms", "bathrooms"), ("Carpet Area (sq ft)", "carpet_area_sqft"), ("Price (₹)", "price_inr"),
+                  ("Furnishing", "furnishing"), ("Parking", "parking"), ("Listing Status", "listing_status")]
+        variables = {}
+        for index, (label, key) in enumerate(fields):
+            cell = tk.Frame(inner, bg=self.CARD)
+            cell.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 12), pady=7)
+            inner.columnconfigure(index % 2, weight=1)
+            tk.Label(cell, text=label.upper(), bg=self.CARD, fg=self.MUTED, font=(self.FONT, 8, "bold")).pack(anchor="w")
+            variable = tk.StringVar(value=str(item.get(key) or "") if item else ("Available" if key == "listing_status" else ""))
+            variables[key] = variable
+            if key == "listing_status":
+                self._combo(cell, variable, list(VALID_STATUSES), width=25).pack(fill="x", pady=(3, 0))
+            else:
+                self._entry(cell, variable, width=28).pack(fill="x", pady=(3, 0))
+
+        def save():
+            values = {key: variable.get().strip() or None for key, variable in variables.items()}
+            for key in ("bhk", "bathrooms", "carpet_area_sqft", "price_inr"):
+                if values.get(key) is not None:
+                    try:
+                        values[key] = float(values[key])
+                    except ValueError:
+                        messagebox.showerror("Property", f"{key.replace('_', ' ').title()} must be numeric.")
+                        return
+            try:
+                if editing:
+                    self.database.update_property(item["property_id"], values)
+                else:
+                    dataset_id = self._current_dataset()
+                    if dataset_id is None:
+                        raise ValueError("Import or select a dataset before adding a listing.")
+                    self.database.add_property(values, dataset_id)
+                dialog.destroy()
+                messagebox.showinfo("Property", "Listing saved successfully.")
+            except (DatabaseError, ValueError) as exc:
+                messagebox.showerror("Property", str(exc))
+        bottom = tk.Frame(dialog, bg=self.BG)
+        bottom.pack(fill="x", padx=24, pady=(0, 20))
+        self._button(bottom, "Cancel", dialog.destroy).pack(side="right")
+        self._button(bottom, "Save Listing", save, primary=True).pack(side="right", padx=8)
+
+    def _add_property_to_shortlist(self, item):
+        try:
+            shortlists = self.database.list_shortlists()
+        except DatabaseError as exc:
+            messagebox.showerror("Shortlist", str(exc))
+            return
+        if not shortlists:
+            messagebox.showinfo("Shortlist", "Create a shortlist first from the Shortlists screen.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Save to Shortlist")
+        dialog.geometry("420x190")
+        dialog.configure(bg=self.BG)
+        tk.Label(dialog, text="Save property to shortlist", bg=self.BG, fg=self.TEXT, font=(self.FONT, 15, "bold")).pack(anchor="w", padx=22, pady=(22, 10))
+        choice = tk.StringVar(value=shortlists[0]["name"])
+        self._combo(dialog, choice, [entry["name"] for entry in shortlists], width=38).pack(padx=22, fill="x")
+        def save():
+            shortlist = next(entry for entry in shortlists if entry["name"] == choice.get())
+            try:
+                self.database.add_to_shortlist(shortlist["shortlist_id"], item["property_id"])
+                dialog.destroy()
+                messagebox.showinfo("Shortlist", "Property saved to shortlist.")
+            except DatabaseError as exc:
+                messagebox.showerror("Shortlist", str(exc))
+        self._button(dialog, "Save", save, primary=True).pack(anchor="e", padx=22, pady=18)
+
+    def _export_property_pdf(self, item, match=None, properties=None):
+        path = filedialog.asksaveasfilename(defaultextension=".pdf", filetypes=[("PDF files", "*.pdf")], title="Save PropIntel report")
+        if not path:
+            return
+        try:
+            statistics = calculate_location_analysis(self.database.search_properties({}, dataset_id=self._current_dataset()))
+            generate_property_report(path, properties or [item], "PropIntel Property Report", match=match, statistics=statistics)
+            messagebox.showinfo("PDF report", "Report generated successfully.")
+        except (DatabaseError, OSError, RuntimeError) as exc:
+            messagebox.showerror("PDF report", str(exc))
+
+    def _archive_listing(self, item, dialog):
+        if not messagebox.askyesno("Archive listing", "Archive this listing? It can be retained in the database but will no longer appear in normal searches."):
+            return
+        try:
+            self.database.archive_property(item["property_id"])
+            dialog.destroy()
+            messagebox.showinfo("Archive listing", "Listing archived.")
+        except DatabaseError as exc:
+            messagebox.showerror("Archive listing", str(exc))
 
     def _show_property_details(self, item):
         if not item:
@@ -1208,18 +1494,20 @@ class PropIntelApp(tk.Tk):
             (
                 "RERA Status",
                 "Registered"
-                if item.get("is_rera_registered")
+                if str(item.get("is_rera_registered") or "").strip().casefold() in {"yes", "true", "registered"}
                 else "Not registered / Unknown",
             ),
         ]
 
         self._details_grid(info, additional_fields)
 
-        self._button(
-            dialog,
-            "Close",
-            dialog.destroy,
-        ).pack(anchor="e", padx=28, pady=(0, 20))
+        actions = tk.Frame(dialog, bg=self.BG)
+        actions.pack(fill="x", padx=28, pady=(0, 20))
+        self._button(actions, "Close", dialog.destroy).pack(side="right")
+        self._button(actions, "Save to Shortlist", lambda: self._add_property_to_shortlist(item)).pack(side="right", padx=7)
+        self._button(actions, "Edit", lambda: self._show_property_form(item)).pack(side="right", padx=7)
+        self._button(actions, "Archive", lambda: self._archive_listing(item, dialog)).pack(side="right", padx=7)
+        self._button(actions, "Export PDF", lambda: self._export_property_pdf(item), primary=True).pack(side="right", padx=7)
 
     def _details_grid(self, parent, fields):
         grid = tk.Frame(parent, bg=self.CARD)
@@ -1355,9 +1643,8 @@ class PropIntelApp(tk.Tk):
                     "locality": locality.get(),
                 }
 
-                result = calculate_location_analysis(
-                    self.database.search_properties(filters)
-                )
+                properties = self.database.search_properties(filters, dataset_id=self._current_dataset())
+                result = calculate_location_analysis(properties)
 
                 clear_report()
 
@@ -1374,6 +1661,7 @@ class PropIntelApp(tk.Tk):
                     return
 
                 self._analysis_result_ui(report_inner, result)
+                self._analytics_charts_ui(report_inner, calculate_market_analytics(properties))
 
             except DatabaseError as exc:
                 messagebox.showerror("Location analysis", str(exc))
@@ -1565,6 +1853,35 @@ class PropIntelApp(tk.Tk):
                 anchor="e",
             ).pack(side="right")
 
+    def _analytics_charts_ui(self, parent, analytics):
+        """Embed six non-duplicative decision charts in the Tkinter analytics view."""
+        if not analytics:
+            return
+        try:
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            from matplotlib.figure import Figure
+        except ImportError:
+            tk.Label(parent, text="Install matplotlib to view charts.", bg=self.BG, fg=self.MUTED).pack(anchor="w", pady=12)
+            return
+        figure = Figure(figsize=(11, 11), dpi=90, facecolor=self.BG)
+        axes = figure.subplots(3, 2)
+        locality, affordable, frame = analytics["by_locality"].head(10), analytics["affordable_localities"], analytics["frame"]
+        axes[0, 0].barh(locality.index.astype(str), locality["average_price"] / 100000, color=self.PRIMARY); axes[0, 0].set_title("Average price by locality (₹ lakh)")
+        axes[0, 1].barh(affordable.index.astype(str), affordable["average_price"] / 100000, color="#D4A72C"); axes[0, 1].set_title("Most affordable localities (₹ lakh)")
+        axes[1, 0].bar(locality.index.astype(str), locality["availability"], color="#8A6500"); axes[1, 0].set_title("Availability by locality"); axes[1, 0].tick_params(axis="x", rotation=45, labelsize=7)
+        bhk_prices = analytics["bhk_prices"]
+        axes[1, 1].bar(bhk_prices.index.astype(str), bhk_prices.values / 100000, color="#C69214"); axes[1, 1].set_title("Median price by BHK (₹ lakh)")
+        valid_area = frame.dropna(subset=["carpet_area_sqft"])
+        axes[2, 0].scatter(valid_area["carpet_area_sqft"], valid_area["price_inr"] / 100000, alpha=.45, color="#B8860B", s=16); axes[2, 0].set_title("Area versus price"); axes[2, 0].set_xlabel("Carpet area (sq ft)"); axes[2, 0].set_ylabel("Price (₹ lakh)")
+        axes[2, 1].hist(frame["price_inr"] / 100000, bins=18, color="#E0B84D", edgecolor="white"); axes[2, 1].set_title("Price distribution and outliers"); axes[2, 1].set_xlabel("Price (₹ lakh)")
+        for axis in axes.flat:
+            axis.spines[["top", "right"]].set_visible(False); axis.tick_params(labelsize=7)
+        figure.tight_layout(pad=2.2)
+        card, inner = self._card(parent, padding=12)
+        card.pack(fill="both", expand=True, pady=(14, 0))
+        self._section_title(inner, "Market Visualisations", "Price, availability, affordability and size relationships for the selected filters.")
+        canvas = FigureCanvasTkAgg(figure, master=inner); canvas.draw(); canvas.get_tk_widget().pack(fill="both", expand=True)
+
     # =========================================================
     # MATCHING
     # =========================================================
@@ -1591,6 +1908,7 @@ class PropIntelApp(tk.Tk):
         fields = [
             ("City", "city", "combo", self._filter_options("city")),
             ("Locality", "locality", "combo", self._filter_options("locality")),
+            ("Minimum Budget", "budget_min", "entry", None),
             ("Maximum Budget", "budget", "entry", None),
             ("Property Type", "property_type", "combo", self._filter_options("property_type")),
             ("BHK", "bhk", "combo", self._filter_options("bhk")),
@@ -1720,14 +2038,14 @@ class PropIntelApp(tk.Tk):
                         "Please select a city or locality before matching."
                     )
 
-                for key in ("budget", "min_area", "bathrooms"):
+                for key in ("budget_min", "budget", "min_area", "bathrooms"):
                     preferences[key] = self._read_number(
                         preferences[key],
                         key.replace("_", " "),
                     )
 
                 matches = rank_properties(
-                    self.database.search_properties({}),
+                    self.database.search_properties({}, dataset_id=self._current_dataset()),
                     preferences,
                 )
 
@@ -1869,6 +2187,12 @@ class PropIntelApp(tk.Tk):
 
         self._button(
             buttons,
+            "Export PDF",
+            lambda current=item: self._export_property_pdf(current, match=current),
+        ).pack(side="right", padx=(0, 8))
+
+        self._button(
+            buttons,
             "Why this match?",
             lambda current=item: self._show_match_explanation(
                 current
@@ -1906,6 +2230,13 @@ class PropIntelApp(tk.Tk):
         card, inner = self._card(dialog, padding=18)
         card.pack(fill="both", expand=True, padx=25, pady=20)
 
+        satisfied = item.get("satisfied", [])
+        unmet = item.get("unmet", [])
+        if satisfied:
+            tk.Label(inner, text="Requirements satisfied: " + ", ".join(satisfied), bg=self.CARD, fg=self.PRIMARY_DARK, font=(self.FONT, 9, "bold"), wraplength=430, justify="left").pack(anchor="w", pady=(0, 6))
+        if unmet:
+            tk.Label(inner, text="Not fully satisfied: " + ", ".join(unmet), bg=self.CARD, fg=self.ERROR, font=(self.FONT, 9, "bold"), wraplength=430, justify="left").pack(anchor="w", pady=(0, 6))
+
         for text in explanation:
             row = tk.Frame(inner, bg=self.CARD)
             row.pack(fill="x", pady=5)
@@ -1933,6 +2264,76 @@ class PropIntelApp(tk.Tk):
             "Close",
             dialog.destroy,
         ).pack(anchor="e", padx=25, pady=(0, 20))
+
+    # =========================================================
+    # SHORTLISTS
+    # =========================================================
+
+    def show_shortlists(self):
+        self._page_header("Saved Shortlists", "Keep curated property options for clients and opportunities.", "shortlists")
+        main = tk.Frame(self.content, bg=self.BG)
+        main.pack(fill="both", expand=True, padx=34, pady=(0, 24))
+        left, left_inner = self._card(main, padding=18)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 7))
+        right, right_inner = self._card(main, padding=18)
+        right.pack(side="left", fill="both", expand=True, padx=(7, 0))
+        self._section_title(left_inner, "Your Shortlists")
+        listbox = tk.Listbox(left_inner, height=17, font=(self.FONT, 10), activestyle="none")
+        listbox.pack(fill="both", expand=True)
+        self._section_title(right_inner, "Properties")
+        property_box = tk.Listbox(right_inner, height=17, font=(self.FONT, 9), activestyle="none")
+        property_box.pack(fill="both", expand=True)
+        state = {"shortlists": [], "properties": []}
+
+        def refresh():
+            try:
+                state["shortlists"] = self.database.list_shortlists()
+                listbox.delete(0, "end")
+                for entry in state["shortlists"]:
+                    listbox.insert("end", f"{entry['name']}  ({entry['property_count']})")
+            except DatabaseError as exc:
+                messagebox.showerror("Shortlists", str(exc))
+
+        def show_properties(_event=None):
+            selected = listbox.curselection()
+            property_box.delete(0, "end")
+            if not selected:
+                return
+            try:
+                shortlist = state["shortlists"][selected[0]]
+                state["properties"] = self.database.get_shortlist_properties(shortlist["shortlist_id"])
+                for item in state["properties"]:
+                    property_box.insert("end", f"#{item['property_id']} · {item.get('bhk') or '—'} BHK {item.get('property_type') or 'Property'} · {format_currency(item.get('price_inr'))}")
+            except DatabaseError as exc:
+                messagebox.showerror("Shortlists", str(exc))
+
+        def create():
+            dialog = tk.Toplevel(self); dialog.title("New Shortlist"); dialog.geometry("420x220"); dialog.configure(bg=self.BG)
+            tk.Label(dialog, text="New Shortlist", bg=self.BG, fg=self.TEXT, font=(self.FONT, 16, "bold")).pack(anchor="w", padx=20, pady=(20, 10))
+            name, notes = tk.StringVar(), tk.StringVar()
+            ttk.Entry(dialog, textvariable=name, width=42).pack(padx=20, pady=5)
+            ttk.Entry(dialog, textvariable=notes, width=42).pack(padx=20, pady=5)
+            def save():
+                try:
+                    self.database.create_shortlist(name.get(), notes.get()); dialog.destroy(); refresh()
+                except (DatabaseError, ValueError) as exc:
+                    messagebox.showerror("Shortlist", str(exc))
+            self._button(dialog, "Create", save, primary=True).pack(anchor="e", padx=20, pady=14)
+
+        def remove_selected():
+            selected_list, selected_property = listbox.curselection(), property_box.curselection()
+            if not selected_list or not selected_property:
+                messagebox.showwarning("Shortlist", "Select a shortlist and property to remove."); return
+            try:
+                self.database.remove_from_shortlist(state["shortlists"][selected_list[0]]["shortlist_id"], state["properties"][selected_property[0]]["property_id"])
+                show_properties(); refresh()
+            except DatabaseError as exc:
+                messagebox.showerror("Shortlist", str(exc))
+        listbox.bind("<<ListboxSelect>>", show_properties)
+        actions = tk.Frame(left_inner, bg=self.CARD); actions.pack(fill="x", pady=(12, 0))
+        self._button(actions, "New Shortlist", create, primary=True).pack(side="left")
+        self._button(actions, "Remove Property", remove_selected).pack(side="right")
+        refresh()
 
     # =========================================================
     # COMPARISON
@@ -1996,7 +2397,7 @@ class PropIntelApp(tk.Tk):
         holder.pack(fill="both", expand=True)
 
         try:
-            rows = self.database.search_properties({})
+            rows = self.database.search_properties({}, dataset_id=self._current_dataset())
 
             for item in rows:
                 choices.insert(
@@ -2048,12 +2449,33 @@ class PropIntelApp(tk.Tk):
                     str(exc),
                 )
 
+        def export_selected():
+            selected = choices.selection()
+            if not selected:
+                messagebox.showwarning(
+                    "PDF report",
+                    "Select at least one property to export.",
+                )
+                return
+            try:
+                ids = [choices.item(entry, "values")[0] for entry in selected]
+                properties = self.database.get_properties(ids)
+                self._export_property_pdf(properties[0], properties=properties)
+            except DatabaseError as exc:
+                messagebox.showerror("PDF report", str(exc))
+
         self._button(
             action,
             "Compare Selected Properties",
             compare,
             primary=True,
         ).pack(side="right")
+
+        self._button(
+            action,
+            "Export Selected PDF",
+            export_selected,
+        ).pack(side="right", padx=(0, 8))
 
     def _show_comparison(self, properties):
         dialog = tk.Toplevel(self)
@@ -2136,6 +2558,13 @@ class PropIntelApp(tk.Tk):
                 values=row,
             )
 
+        self._button(
+            dialog,
+            "Export Comparison PDF",
+            lambda: self._export_property_pdf(properties[0], properties=properties),
+            primary=True,
+        ).pack(anchor="e", padx=25, pady=(0, 18))
+
     # =========================================================
     # ABOUT
     # =========================================================
@@ -2191,7 +2620,7 @@ class PropIntelApp(tk.Tk):
             "Rule-based property matching",
             "Explainable match scores",
             "Factual property comparison",
-            "MySQL database integration",
+            "SQLite database integration",
             "Pandas-based analysis",
             "Tkinter desktop interface",
         ]

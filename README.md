@@ -1,10 +1,10 @@
 # PropIntel
 
-PropIntel is a Python desktop application for residential real-estate analysis. It is a second-year B.Tech academic project that demonstrates Python, MySQL, Pandas, Tkinter, SQL filtering, rule-based matching, and testing. It does not use machine learning, price prediction, or charts.
+PropIntel is a Python desktop application for residential real-estate operations and analysis. It is a practical B.Tech/portfolio project demonstrating Python, SQLite, Pandas, Tkinter, SQL filtering, embedded visualisation, deterministic matching, PDF reporting, and testing. It does not use machine learning or price prediction.
 
 ## Problem statement
 
-Property data can be difficult to inspect when records are spread across large files. PropIntel stores the supplied residential property records in a local MySQL database and lets a user search, analyse a location, compare properties, and see transparent preference matches.
+Property data can be difficult to inspect when records are spread across large files. PropIntel stores the supplied residential property records in a local SQLite database and lets a user search, analyse a location, compare properties, and see transparent preference matches.
 
 ## Objectives
 
@@ -21,12 +21,18 @@ Property data can be difficult to inspect when records are spread across large f
 - Location analysis: counts, average/median/minimum/maximum price, carpet-area statistics, average price per square foot, and type/BHK distributions.
 - Rule-based matching: a ranked score and an explanation for every result.
 - Comparison: factual attributes side-by-side, including price and price-per-square-foot differences for the first two selections.
+- Dataset management: retain the supplied workbook data and switch between separately stored CSV imports.
+- CSV import/export: preview records, map common exact column aliases, validate required price/location data, and report rejected rows.
+- Inventory management: add, edit, archive, and status-tag listings.
+- Shortlists and PDF reports: keep client-ready property groups and export branded reports.
+- Market charts: embedded Matplotlib views for locality prices, affordability, availability, BHK pricing, price distribution, and area/price relationships.
 
 ## Technology stack
 
 - Python and Tkinter/ttk for the desktop interface
-- MySQL for persistent storage
-- Pandas and openpyxl for workbook input and descriptive analysis
+- SQLite for persistent storage
+- Pandas and openpyxl for workbook/CSV input and descriptive analysis
+- Matplotlib for embedded desktop charts and ReportLab for PDF reports
 - pytest for automated tests
 
 ## Dataset and cleaning
@@ -38,11 +44,11 @@ Only these source files are used:
 
 The importer checks the expected 24 columns, combines both files, trims text whitespace, and normalizes the case of RERA yes/no values. It preserves genuine missing data rather than inventing locations or IDs. Rows are rejected only when a fundamental rule fails: non-positive price/area/total floors, negative floor/amenities, floor above total floors, or an invalid carpet/built-up/super-built-up area order.
 
-Both files reuse the same source `ListingID` values. Therefore `source_listing_id` is retained as source information, but MySQL creates a separate auto-incremented `property_id` as the primary key. An import explicitly replaces old rows, preventing accidental duplication when it is run again.
+Both files reuse the same source `ListingID` values. Therefore `source_listing_id` is retained as source information, but SQLite creates a separate auto-incremented `property_id` as the primary key. Re-importing the default workbooks refreshes only the Default Dataset and never deletes user-imported CSV datasets.
 
 ## Database design
 
-The project intentionally uses one `properties` table. It includes the source fields plus internal `property_id`. Indexes on city, locality, property type, price, and BHK support the common filters. The schema is in `sql/propintel_schema.sql`.
+The core `properties` table remains the source of listing truth. A small `datasets` table lets the supplied default data and each imported CSV coexist; properties carry a `dataset_id`. The enhancement also adds listing status, archive/timestamps, plus `shortlists` and `shortlist_properties`. Schema creation and safe compatibility checks run through `database.py`; `sql/001_dataset_enhancement.sql` documents the migration objects.
 
 ## Matching methodology
 
@@ -64,36 +70,37 @@ Only entered preferences participate in the score. Exact matches receive full po
 ```text
 PropIntel/
 ├── main.py                 # starts the Tkinter application
-├── config.py               # environment-based MySQL settings
+├── config.py               # SQLite database-path configuration
 ├── database.py             # parameterized SQL access
-├── data_import.py          # Excel import, cleaning, validation
+├── data_import.py          # Default Excel + mapped CSV import/validation
 ├── analysis.py             # Pandas descriptive statistics
 ├── matching.py             # explainable scoring rules
 ├── comparison.py           # comparison helpers
+├── reports.py              # branded PDF generation
 ├── gui.py                  # application screens
 ├── sql/propintel_schema.sql
 ├── data/raw/               # supplied train workbooks
 └── tests/
 ```
 
-## Installation and MySQL setup
+## Installation and SQLite setup
 
-1. Install Python 3.10+ and a local MySQL server on Windows.
+1. Install Python 3.10+.
 2. From the project folder, install packages:
 
    ```powershell
    pip install -r requirements.txt
    ```
 
-3. Set the MySQL password for the current PowerShell session. Do not put a real password in `config.py`:
+3. Optionally set a custom SQLite database path:
 
    ```powershell
-   $env:PROPINTEL_DB_PASSWORD = "your_mysql_password"
+   $env:PROPINTEL_DB_PATH = "C:\Users\YourName\Documents\propintel.db"
    ```
 
-   Optional settings are `PROPINTEL_DB_HOST`, `PROPINTEL_DB_PORT`, `PROPINTEL_DB_NAME`, and `PROPINTEL_DB_USER`. Defaults are `localhost`, `3306`, `propintel`, and `root`.
+   The default database file is `data\propintel.db`.
 
-4. Import the supplied data. This creates the schema and replaces any earlier import:
+4. Import the supplied data. This creates the schema and refreshes only the separate **Default Dataset**:
 
    ```powershell
    python data_import.py
@@ -107,22 +114,22 @@ PropIntel/
 
 ## Application workflow
 
-Start the application, import data if necessary, then choose Search & Filter, Location Analysis, Match Properties, or Compare Properties from the main menu. Search shows details for a selected row; matching shows both the score and its rationale; comparison leaves the final decision to the user.
+Start the application and use **Data Management** to load the default workbooks or import a CSV. The CSV importer supports exact common aliases such as `Cost`/`Amount`/`Price`, `City`/`Locality`/`Location`, `Bedrooms`/`Configuration`/`BHK`, and `Size`/`Area`/`Carpet Area`. It will not fuzzy-match ambiguous headers. Select a dataset there before exploring, analysing, matching, comparing, managing listings, saving shortlists, or exporting reports.
 
 ## Tests
 
 Run the non-database unit tests with:
 
 ```powershell
-pytest
+python -m pytest -q
 ```
 
 ## Limitations
 
 - Statistics depend entirely on the supplied dataset and may contain missing source values.
 - The matching score is a simple preference aid, not professional real-estate advice.
-- Source ListingIDs are not globally unique between the two supplied files.
-- The application requires a running local MySQL server.
+- Source ListingIDs are not globally unique between the two supplied files; PropIntel uses its internal `property_id` as the identifier.
+- The application uses a local SQLite database file and has no database-server dependency.
 
 ## Future scope
 

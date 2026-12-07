@@ -1,9 +1,7 @@
-"""Small, central configuration module for the local MySQL database."""
+"""Small configuration module for PropIntel's local SQLite database."""
 
 import os
+from pathlib import Path
 
-DB_HOST = os.getenv("PROPINTEL_DB_HOST", "localhost")
-DB_PORT = int(os.getenv("PROPINTEL_DB_PORT", "3306"))
-DB_NAME = os.getenv("PROPINTEL_DB_NAME", "propintel")
-DB_USER = os.getenv("PROPINTEL_DB_USER", "root")
-DB_PASSWORD = os.getenv("PROPINTEL_DB_PASSWORD", "")
+DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "propintel.db"
+DB_PATH = Path(os.getenv("PROPINTEL_DB_PATH", str(DEFAULT_DB_PATH)))
