@@ -1,6 +1,6 @@
 # PropIntel
 
-PropIntel is a Python desktop application for residential real-estate operations and analysis. It is a practical B.Tech/portfolio project demonstrating Python, SQLite, Pandas, Tkinter, SQL filtering, embedded visualisation, deterministic matching, PDF reporting, and testing. It does not use machine learning or price prediction.
+PropIntel is a Python desktop application for residential real-estate operations and analysis. It uses Python, SQLite, Pandas, Tkinter, SQL filtering, embedded visualisation, deterministic matching, PDF reporting, and testing. It does not use machine learning or price prediction.
 
 ## Problem statement
 

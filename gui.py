@@ -23,6 +23,10 @@ from reports import generate_property_report
 
 
 class PropIntelApp(tk.Tk):
+    # Rendering thousands of individual Tkinter cards blocks the interface.
+    # Matching still scores every listing; only the best results are shown.
+    MATCH_RESULTS_LIMIT = 50
+
     # -----------------------------
     # Visual design system
     # -----------------------------
@@ -2066,9 +2070,16 @@ class PropIntelApp(tk.Tk):
                     ).pack(anchor="w", pady=20)
                     return
 
-                match_count.set(f"{len(matches):,} matches")
+                displayed_matches = matches[:self.MATCH_RESULTS_LIMIT]
+                if len(matches) > len(displayed_matches):
+                    match_count.set(
+                        f"{len(matches):,} matches — showing top "
+                        f"{len(displayed_matches):,}"
+                    )
+                else:
+                    match_count.set(f"{len(matches):,} matches")
 
-                for index, item in enumerate(matches):
+                for item in displayed_matches:
                     stored_matches[
                         str(item["property_id"])
                     ] = item
